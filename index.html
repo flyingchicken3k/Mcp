@@ -35,15 +35,15 @@
  <section class="picker-section" aria-label="Hörbuch Selection">  
  <h2>Hörbuch auswählen</h2>  
  <button id="btn-picker" disabled>Hörbuch-Ordner im Drive auswählen</button>  
- <div id="selected-folder-info" class="selected-folder" aria-live="polite">  
+ <div id="selected-folder-info" class="selected-folder">  
  <strong>Aktueller Ordner:</strong> Kein Ordner ausgewählt.  
  </div>  
  </section>  
   
  <section class="track-section" aria-label="Geladene Titel">  
  <h3>Titel-Informationen</h3>  
- <p id="track-count" aria-live="polite">Es sind keine Dateien geladen.</p>  
- <p id="aktueller-track" aria-live="polite">Aktuelles Kapitel: Keins</p>  
+ <p id="track-count">Es sind keine Dateien geladen.</p>  
+ <p id="aktueller-track">Aktuelles Kapitel: Keins</p>  
  </section>  
   
  <section id="player-zone" class="player-focus-zone" tabindex="-1" role="application" aria-label="Tastatur-Player-Steuerung">  
@@ -61,7 +61,7 @@
  <button id="btn-next-chapter" disabled aria-label="Nächstes Kapitel">Nächstes Kapitel</button>  
  </div>  
   
- <p id="wiedergabe-status" aria-live="polite">Status: Gestoppt</p>  
+ <p id="wiedergabe-status">Status: Gestoppt</p>  
  </section>  
  </main>  
   
@@ -479,7 +479,7 @@ if (aktuellerOrdnerId) {
  e.preventDefault(); ausfuehrenZurueckSpulen();  
  break;  
  case 'ArrowRight':  
- e.preventDefault(); ausfuehrenVorSpulen();  
+ e.preventDefault(); ausfuehrenVor放spulen();  
  break;  
  case 'ArrowUp':  
  e.preventDefault(); ausfuehrenNächstesKapitel();  
