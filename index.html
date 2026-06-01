@@ -65,7 +65,9 @@
  </section>  
  </main>  
   
- <audio id="audio-player" preload="auto" crossorigin="anonymous" playsinline></audio>  
+ <!-- Zwei physische HTML5 Audio-Elemente für lückenlosen Wechsel -->  
+ <audio id="audio-player-1" preload="auto" crossorigin="anonymous" playsinline></audio>  
+ <audio id="audio-player-2" preload="auto" crossorigin="anonymous" playsinline></audio>  
   
  <script>  
  const CLIENT_ID = '975856933348-17ie0ieraait21tjjn75i5fuavripj23.apps.googleusercontent.com';  
@@ -82,7 +84,13 @@
  let currentTrackIndex = 0;  
  let aktuellerOrdnerId = null;  
   
- // Doppel-Puffer Datenstruktur  
+ // Dual-Player Infrastruktur  
+ const players = [  
+     document.getElementById('audio-player-1'),  
+     document.getElementById('audio-player-2')  
+ ];  
+ let activePlayerIndex = 0; // Welcher Player spielt gerade  
+  
  let currentBlobUrl = null;  
  let nextBlobUrl = null;  
  let nextTrackIndexPreloaded = null;  
@@ -104,8 +112,17 @@ const playKnopf = document.getElementById('btn-play');
  const trackCountText = document.getElementById('track-count');  
  const aktuellerTrackText = document.getElementById('aktueller-track');  
  const wiedergabeStatus = document.getElementById('wiedergabe-status');  
- const audioPlayer = document.getElementById('audio-player');  
  const playerZone = document.getElementById('player-zone');  
+  
+ // Helper um den aktuell aktiven Player zu greifen  
+ function getActivePlayer() {  
+     return players[activePlayerIndex];  
+ }  
+  
+ // Helper um den passiven Hintergrund-Player zu greifen  
+ function getPassivePlayer() {  
+     return players[1 - activePlayerIndex];  
+ }  
   
  function initialisiereApp() {  
  if (typeof gapi !== 'undefined' && typeof google !== 'undefined' && !gisLoaded) {  
@@ -201,9 +218,11 @@ if (tokenClient) {
  });  
   
  function resetPlayer() {  
- audioPlayer.pause();  
+ players.forEach(p => p.pause());  
  leerePuffer();  
- audioPlayer.src = ""; playlist = []; currentTrackIndex = 0; aktuellerOrdnerId = null;  
+ players[0].src = "";  
+ players[1].src = "";  
+ playlist = []; currentTrackIndex = 0; aktuellerOrdnerId = null;  
  folderInfo.innerHTML = '<strong>Aktueller Ordner:</strong> Kein Ordner ausgewählt.';  
  document.getElementById('aktueller-titel').textContent = "Kein Hörbuch geladen";  
  trackCountText.textContent = "Es sind keine Dateien geladen.";  
@@ -305,7 +324,7 @@ playKnopf.removeAttribute('disabled');
  rewindKnopf.removeAttribute('disabled');  
  forwardKnopf.removeAttribute('disabled');  
    
-ladeTrack(currentTrackIndex, false);  
+ ladeTrack(currentTrackIndex, false);  
    
 setTimeout(() => { playerZone.focus(); }, 1000);  
  } else {  
@@ -316,7 +335,6 @@ setTimeout(() => { playerZone.focus(); }, 1000);
  }  
  }  
   
- // Hilfsfunktion zum Herunterladen einer Datei in ein Blob  
  async function downloadTrackToBlobUrl(trackId) {  
  const response = await fetch(`https://www.googleapis.com/drive/v3/files/${trackId}?alt=media`, {  
  headers: { 'Authorization': `Bearer ${accessToken}` }  
@@ -326,23 +344,23 @@ setTimeout(() => { playerZone.focus(); }, 1000);
  return URL.createObjectURL(blob);  
  }  
   
- // Trigger für den Hintergrund-Preload des nächsten Tracks  
  async function triggerPreloadNext(currentIndex) {  
  const nextIndex = currentIndex + 1;  
  if (nextIndex >= playlist.length || isPreloading) return;  
    
- // Wenn der nächste Track bereits gepuffert ist, abbrechen  
  if (nextTrackIndexPreloaded === nextIndex && nextBlobUrl) return;  
   
  isPreloading = true;  
  try {  
- if (nextBlobUrl) { URL.revokeObjectURL(nextBlobUrl); nextBlobUrl = null; }  
- nextTrackIndexPreloaded = null;  
-   
  const url = await downloadTrackToBlobUrl(playlist[nextIndex].id);  
  nextBlobUrl = url;  
  nextTrackIndexPreloaded = nextIndex;  
- console.log("Preload erfolgreich für Track-Index: " + nextIndex);  
+   
+ // Setze die Quelle des passiven Hintergrund-Players auf die fertig geladene URL vor!  
+ const passivePlayer = getPassivePlayer();  
+ passivePlayer.src = nextBlobUrl;  
+ passivePlayer.load();  
+ console.log("Preload und Vorbereitung im Hintergrund-Player erfolgreich für Index: " + nextIndex);  
  } catch (err) {  
  console.error("Hintergrund-Preload fehlgeschlagen:", err);  
  } finally {  
@@ -365,28 +383,33 @@ if (aktuellerOrdnerId) {
  updateMediaSession(bereinigterName);  
   
  try {  
- // FALL 1: Der Track liegt bereits im "Nächster-Track"-Puffer  
+ // FALL 1: Der Track wurde bereits im passiven Player perfekt vorgeladen  
  if (nextTrackIndexPreloaded === index && nextBlobUrl) {  
  if (currentBlobUrl) { URL.revokeObjectURL(currentBlobUrl); }  
  currentBlobUrl = nextBlobUrl;  
  nextBlobUrl = null;  
  nextTrackIndexPreloaded = null;  
    
- audioPlayer.src = currentBlobUrl;  
+ // Stoppe aktuellen Player, wechsle Index auf den bereits geladenen Player  
+ getActivePlayer().pause();  
+ activePlayerIndex = 1 - activePlayerIndex;   
  }   
- // FALL 2: Manueller Sprung / Track nicht gepuffert  
+ // FALL 2: Manueller Sprung / Track war nicht im Puffer  
  else {  
  if (currentBlobUrl) { URL.revokeObjectURL(currentBlobUrl); currentBlobUrl = null; }  
  if (nextBlobUrl) { URL.revokeObjectURL(nextBlobUrl); nextBlobUrl = null; }  
  nextTrackIndexPreloaded = null;  
    
  currentBlobUrl = await downloadTrackToBlobUrl(track.id);  
- audioPlayer.src = currentBlobUrl;  
+ const activePlayer = getActivePlayer();  
+ activePlayer.src = currentBlobUrl;  
+ activePlayer.load();  
  }  
    
+ const currentPlayer = getActivePlayer();  
  if (forcePlay) {  
  wiedergabeStatus.textContent = "Status: Wiedergabe läuft...";  
- audioPlayer.play().catch(err => {  
+ currentPlayer.play().catch(err => {  
  console.log("Autoplay blockiert:", err);  
  wiedergabeStatus.textContent = "Status: Startbereit";  
  });  
@@ -394,7 +417,7 @@ if (aktuellerOrdnerId) {
  wiedergabeStatus.textContent = "Status: Startbereit";  
  }  
    
- // Sobald die aktuelle Datei geladen ist, sofort die nächste im Hintergrund jagen!  
+ // Trigger den nächsten Preload sofort an  
  triggerPreloadNext(index);  
    
  } catch (err) {  
@@ -420,24 +443,26 @@ if (aktuellerOrdnerId) {
   
  function ausfuehrenPlay() {  
  if (playlist.length > 0) {  
- audioPlayer.play();  
+ getActivePlayer().play();  
  wiedergabeStatus.textContent = "Status: Wiedergabe läuft";  
  }  
  }  
   
  function ausfuehrenPause() {  
- audioPlayer.pause();  
+ getActivePlayer().pause();  
  wiedergabeStatus.textContent = "Status: Pause";  
  }  
   
  function ausfuehrenZurueckSpulen() {  
- audioPlayer.currentTime = Math.max(0, audioPlayer.currentTime - 10);  
+ const currentPlayer = getActivePlayer();  
+ currentPlayer.currentTime = Math.max(0, currentPlayer.currentTime - 10);  
  wiedergabeStatus.textContent = "Status: 10 Sekunden zurückgespult";  
  }  
   
  function ausfuehrenVorSpulen() {  
- if (audioPlayer.duration) {  
- audioPlayer.currentTime = Math.min(audioPlayer.duration - 1, audioPlayer.currentTime + 30);  
+ const currentPlayer = getActivePlayer();  
+ if (currentPlayer.duration) {  
+ currentPlayer.currentTime = Math.min(currentPlayer.duration - 1, currentPlayer.currentTime + 30);  
  wiedergabeStatus.textContent = "Status: 30 Sekunden vorgespult";  
  }  
  }  
@@ -473,13 +498,13 @@ if (aktuellerOrdnerId) {
  switch (e.key) {  
  case ' ':  
  e.preventDefault();  
- if (audioPlayer.paused) { ausfuehrenPlay(); } else { ausfuehrenPause(); }  
+ if (getActivePlayer().paused) { ausfuehrenPlay(); } else { ausfuehrenPause(); }  
  break;  
  case 'ArrowLeft':  
  e.preventDefault(); ausfuehrenZurueckSpulen();  
  break;  
  case 'ArrowRight':  
- e.preventDefault(); ausfuehrenVor放spulen();  
+ e.preventDefault(); ausfuehrenVorSpulen();  
  break;  
  case 'ArrowUp':  
  e.preventDefault(); ausfuehrenNächstesKapitel();  
@@ -490,13 +515,16 @@ if (aktuellerOrdnerId) {
  }  
  });  
   
- audioPlayer.addEventListener('ended', () => {  
- if (currentTrackIndex + 1 < playlist.length) {  
- currentTrackIndex++;  
- ladeTrack(currentTrackIndex, true);  
- } else {  
- wiedergabeStatus.textContent = "Status: Hörbuch beendet";  
- }  
+ // Event-Listener für automatisches Track-Ende an BEIDEN Playern binden  
+ players.forEach(p => {  
+     p.addEventListener('ended', () => {  
+         if (currentTrackIndex + 1 < playlist.length) {  
+             currentTrackIndex++;  
+             ladeTrack(currentTrackIndex, true);  
+         } else {  
+             wiedergabeStatus.textContent = "Status: Hörbuch beendet";  
+         }  
+     });  
  });  
   
  pickerKnopf.addEventListener('click', zeigePicker);  
