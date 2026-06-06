@@ -1,551 +1,547 @@
-<!DOCTYPE html>  
-<html lang="de">  
-<head>  
- <meta charset="UTF-8">  
- <meta name="viewport" content="width=device-width, initial-scale=1.0">  
- <title>Mein Barrierefreier Cloud-Hörbuchplayer</title>  
- <style>  
- body { font-family: sans-serif; padding: 20px; background: #121212; color: #ffffff; }  
- button { padding: 15px 25px; font-size: 1.2rem; margin: 10px 5px; background: #007aff; color: white; border: none; border-radius: 8px; cursor: pointer; min-height: 44px; }  
- button:active { background: #0056b3; }  
- button:disabled { background: #444; color: #888; cursor: not-allowed; }  
- .auth-status, .picker-section, .track-section { padding: 15px; margin-bottom: 20px; background: #222; border-left: 5px solid #007aff; }  
- .selected-folder { padding: 15px; background: #1c3d5a; border-radius: 5px; margin-top: 10px; }  
- .navigation-buttons { margin-top: 15px; border-top: 1px solid #444; padding-top: 15px; }  
- .player-focus-zone { border: 2px dashed transparent; padding: 10px; }  
- .player-focus-zone:focus { border-color: #007aff; outline: none; }  
- </style>  
- <script src="https://accounts.google.com/gsi/client" async defer></script>  
- <script src="https://apis.google.com/js/api.js" async defer></script>  
-</head>  
-<body>  
-  
- <header>  
- <h1>CloudStream Audio</h1>  
- <p>Echte Google Drive Verbindung</p>  
- </header>  
-  
- <main>  
- <div class="auth-status">  
- <p id="status-text">Status: Skripte werden geladen...</p>  
- <button id="btn-login" disabled>Bei Google Drive anmelden</button>  
- <button id="btn-logout">Abmelden</button>  
- </div>  
-  
- <section class="picker-section" aria-label="Hörbuch Selection">  
- <h2>Hörbuch auswählen</h2>  
- <button id="btn-picker" disabled>Hörbuch-Ordner im Drive auswählen</button>  
- <div id="selected-folder-info" class="selected-folder">  
- <strong>Aktueller Ordner:</strong> Kein Ordner ausgewählt.  
- </div>  
- </section>  
-  
- <section class="track-section" aria-label="Geladene Titel">  
- <h3>Titel-Informationen</h3>  
- <p id="track-count">Es sind keine Dateien geladen.</p>  
- <p id="aktueller-track">Aktuelles Kapitel: Keins</p>  
- </section>  
-  
- <section id="player-zone" class="player-focus-zone" tabindex="-1" role="application" aria-label="Tastatur-Player-Steuerung">  
- <h2 id="aktueller-titel">Kein Hörbuch geladen</h2>  
-   
-<div class="main-controls">  
- <button id="btn-play" disabled>Wiedergabe</button>  
- <button id="btn-pause" disabled>Pause</button>  
- </div>  
-  
- <div class="navigation-buttons">  
- <button id="btn-prev-chapter" disabled aria-label="Vorheriges Kapitel">Vorheriges Kapitel</button>  
- <button id="btn-rewind" disabled aria-label="10 Sekunden zurückspulen">10s zurück</button>  
- <button id="btn-forward" disabled aria-label="30 Sekunden vorspulen">30s vor</button>  
- <button id="btn-next-chapter" disabled aria-label="Nächstes Kapitel">Nächstes Kapitel</button>  
- </div>  
-  
- <p id="wiedergabe-status">Status: Gestoppt</p>  
- </section>  
- </main>  
-  
- <!-- Zwei physische HTML5 Audio-Elemente für lückenlosen Wechsel -->  
- <audio id="audio-player-1" preload="auto" crossorigin="anonymous" playsinline></audio>  
- <audio id="audio-player-2" preload="auto" crossorigin="anonymous" playsinline></audio>  
-  
- <script>  
- const CLIENT_ID = '975856933348-17ie0ieraait21tjjn75i5fuavripj23.apps.googleusercontent.com';  
- const API_KEY = 'AIzaSyCZjRWH47NJJ39Ot5RvWeu9bn1eTncWVWI';  
- const SCOPES = 'https://www.googleapis.com/auth/drive.readonly';  
- const HOERSTUFF_FOLDER_ID = '1EgWpe7FWJW5XWrJvN7mvu70cJXWa4KIm';  
-  
- let tokenClient;  
- let accessToken = null;  
- let pickerLoaded = false;  
- let gisLoaded = false;  
-  
- let playlist = [];  
- let currentTrackIndex = 0;  
- let aktuellerOrdnerId = null;  
-  
- // Dual-Player Infrastruktur  
- const players = [  
-     document.getElementById('audio-player-1'),  
-     document.getElementById('audio-player-2')  
- ];  
- let activePlayerIndex = 0; // Welcher Player spielt gerade  
-  
- let currentBlobUrl = null;  
- let nextBlobUrl = null;  
- let nextTrackIndexPreloaded = null;  
- let isPreloading = false;  
-  
- const statusText = document.getElementById('status-text');  
- const loginKnopf = document.getElementById('btn-login');  
- const logoutKnopf = document.getElementById('btn-logout');  
- const pickerKnopf = document.getElementById('btn-picker');  
- const folderInfo = document.getElementById('selected-folder-info');  
-   
-const playKnopf = document.getElementById('btn-play');  
- const pauseKnopf = document.getElementById('btn-pause');  
- const prevChapterKnopf = document.getElementById('btn-prev-chapter');  
- const nextChapterKnopf = document.getElementById('btn-next-chapter');  
- const rewindKnopf = document.getElementById('btn-rewind');  
- const forwardKnopf = document.getElementById('btn-forward');  
-  
- const trackCountText = document.getElementById('track-count');  
- const aktuellerTrackText = document.getElementById('aktueller-track');  
- const wiedergabeStatus = document.getElementById('wiedergabe-status');  
- const playerZone = document.getElementById('player-zone');  
-  
- // Helper um den aktuell aktiven Player zu greifen  
- function getActivePlayer() {  
-     return players[activePlayerIndex];  
- }  
-  
- // Helper um den passiven Hintergrund-Player zu greifen  
- function getPassivePlayer() {  
-     return players[1 - activePlayerIndex];  
- }  
-  
- function initialisiereApp() {  
- if (typeof gapi !== 'undefined' && typeof google !== 'undefined' && !gisLoaded) {  
- gapi.load('client:picker', async () => {  
- try {  
- await gapi.client.init({  
- apiKey: API_KEY,  
- discoveryDocs: ['https://www.googleapis.com/discovery/v1/apis/drive/v3/rest'],  
- });  
- pickerLoaded = true;  
- verifiziereStartbereitschaft();  
- } catch (e) {  
- statusText.textContent = "Fehler beim Initialisieren der Google-Schnittstelle.";  
- }  
- });  
-  
- tokenClient = google.accounts.oauth2.initTokenClient({  
- client_id: CLIENT_ID,  
- scope: SCOPES,  
- prompt: '',   
-callback: (tokenResponse) => {  
- if (tokenResponse.error !== undefined) throw (tokenResponse);  
- accessToken = tokenResponse.access_token;  
-   
-localStorage.setItem('mcp_access_token', accessToken);  
-   
-statusText.textContent = "Status: Erfolgreich mit Google Drive verbunden!";  
- pickerKnopf.removeAttribute('disabled');  
-   
-const gespeicherterOrdner = localStorage.getItem('mcp_last_folder_id');  
- if (gespeicherterOrdner) {  
- aktuellerOrdnerId = gespeicherterOrdner;  
- sucheAlleAudioDateien(aktuellerOrdnerId);  
- }  
- },  
- });  
- gisLoaded = true;  
- }  
- }  
-  
- async function verifiziereStartbereitschaft() {  
- if (gisLoaded && pickerLoaded) {  
- const gespeicherterToken = localStorage.getItem('mcp_access_token');  
-   
-if (gespeicherterToken) {  
- statusText.textContent = "Status: Verbindung wird automatisch wiederhergestellt...";  
- try {  
- const pruefung = await fetch(`https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=${gespeicherterToken}`);  
- if (pruefung.ok) {  
- accessToken = gespeicherterToken;  
- gapi.client.setToken({ access_token: accessToken });  
- statusText.textContent = "Status: Automatisch angemeldet!";  
- pickerKnopf.removeAttribute('disabled');  
-   
-const gespeicherterOrdner = localStorage.getItem('mcp_last_folder_id');  
- const gespeicherterOrdnerName = localStorage.getItem('mcp_last_folder_name') || "Hörbuch";  
- if (gespeicherterOrdner) {  
- aktuellerOrdnerId = gespeicherterOrdner;  
- folderInfo.innerHTML = `<strong>Ausgewähltes Hörbuch:</strong> ${gespeicherterOrdnerName}`;  
- document.getElementById('aktueller-titel').textContent = gespeicherterOrdnerName;  
- sucheAlleAudioDateien(aktuellerOrdnerId);  
- }  
- return;  
- }  
- } catch (err) {  
- console.log("Automatischer Login abgelaufen oder fehlgeschlagen.");  
- }  
- }  
-   
-statusText.textContent = "Status: Bereit. Bitte drücke auf Anmelden.";  
- loginKnopf.removeAttribute('disabled');  
- }  
- }  
-  
- loginKnopf.addEventListener('click', () => {   
-if (tokenClient) {  
- tokenClient.requestAccessToken({ prompt: 'select_account' });   
-}   
-});  
-  
- logoutKnopf.addEventListener('click', () => {  
- const token = gapi.client.getToken() || { access_token: localStorage.getItem('mcp_access_token') };  
- if (token && token.access_token) {  
- google.accounts.oauth2.revokeToken(token.access_token);  
- }  
- gapi.client.setToken('');  
- accessToken = null;  
- localStorage.removeItem('mcp_access_token');  
- localStorage.removeItem('mcp_last_folder_id');  
- localStorage.removeItem('mcp_last_folder_name');  
- statusText.textContent = "Status: Abgemeldet und Auto-Login deaktiviert.";  
- resetPlayer();  
- });  
-  
- function resetPlayer() {  
- players.forEach(p => p.pause());  
- leerePuffer();  
- players[0].src = "";  
- players[1].src = "";  
- playlist = []; currentTrackIndex = 0; aktuellerOrdnerId = null;  
- folderInfo.innerHTML = '<strong>Aktueller Ordner:</strong> Kein Ordner ausgewählt.';  
- document.getElementById('aktueller-titel').textContent = "Kein Hörbuch geladen";  
- trackCountText.textContent = "Es sind keine Dateien geladen.";  
- aktuellerTrackText.textContent = "Aktuelles Kapitel: Keins";  
- wiedergabeStatus.textContent = "Status: Gestoppt";  
-   
-pickerKnopf.setAttribute('disabled', 'true');  
- playKnopf.setAttribute('disabled', 'true');  
- pauseKnopf.setAttribute('disabled', 'true');  
- prevChapterKnopf.setAttribute('disabled', 'true');  
- nextChapterKnopf.setAttribute('disabled', 'true');  
- rewindKnopf.setAttribute('disabled', 'true');  
- forwardKnopf.setAttribute('disabled', 'true');  
- }  
-  
- function leerePuffer() {  
- if (currentBlobUrl) { URL.revokeObjectURL(currentBlobUrl); currentBlobUrl = null; }  
- if (nextBlobUrl) { URL.revokeObjectURL(nextBlobUrl); nextBlobUrl = null; }  
- nextTrackIndexPreloaded = null;  
- }  
-  
- function zeigePicker() {  
- if (!accessToken) return;  
- try {  
- const view = new google.picker.DocsView()  
- .setMimeTypes('application/vnd.google-apps.folder')  
- .setSelectFolderEnabled(true)  
- .setParent(HOERSTUFF_FOLDER_ID);  
-  
- const picker = new google.picker.PickerBuilder()  
- .addView(view)  
- .setOAuthToken(accessToken)  
- .setDeveloperKey(API_KEY)  
- .setCallback(pickerCallback)  
- .setOrigin(window.location.origin)  
- .setTitle("Wähle dein Hörbuch")  
- .build();  
- picker.setVisible(true);  
- } catch (err) {  
- folderInfo.innerHTML = `<strong>Fehler beim Öffnen:</strong> ${err.message || err}`;  
- }  
- }  
-  
- function pickerCallback(data) {  
- if (data.action === google.picker.Action.PICKED) {  
- const doc = data.docs[0];  
- folderInfo.innerHTML = `<strong>Ausgewähltes Hörbuch:</strong> ${doc.name}`;  
- document.getElementById('aktueller-titel').textContent = doc.name;  
-   
-aktuellerOrdnerId = doc.id;  
- localStorage.setItem('mcp_last_folder_id', doc.id);  
- localStorage.setItem('mcp_last_folder_name', doc.name);  
-   
-sucheAlleAudioDateien(doc.id);  
- }  
- }  
-  
- async function sucheAlleAudioDateien(mainFolderId) {  
- trackCountText.textContent = "Hörbuch-Struktur wird analysiert...";  
- let alleDateien = [];  
-  
- try {  
- const folderQuery = `'${mainFolderId}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;  
- const folderResponse = await gapi.client.drive.files.list({ q: folderQuery, fields: 'files(id, name)' });  
- const unterOrdner = folderResponse.result.files || [];  
-  
- let ordnerIdsToSearch = [mainFolderId];  
- unterOrdner.forEach(f => ordnerIdsToSearch.push(f.id));  
-  
- for (const fId of ordnerIdsToSearch) {  
- const query = `'${fId}' in parents and (mimeType contains 'audio/' or name contains '.mp3' or name contains '.m4b' or name contains '.m4a' or name contains '.ogg') and trashed = false`;  
- const response = await gapi.client.drive.files.list({ q: query, fields: 'files(id, name, webContentLink)', pageSize: 100 });  
- if (response.result.files) {  
- alleDateien = alleDateien.concat(response.result.files);  
- }  
- }  
-  
- playlist = alleDateien.filter(file => {  
- const name = file.name.toLowerCase();  
- return !name.includes('ds_store') && !name.startsWith('._') && !name.startsWith('.') && name !== document.getElementById('aktueller-titel').textContent.toLowerCase();  
- });  
-  
- if (playlist.length > 0) {  
- playlist.sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric: true, sensitivity: 'base'}));  
-   
-const gespeicherterIndex = localStorage.getItem(`mcp_bookmark_${mainFolderId}`);  
- if (gespeicherterIndex !== null && parseInt(gespeicherterIndex, 10) < playlist.length) {  
- currentTrackIndex = parseInt(gespeicherterIndex, 10);  
- trackCountText.textContent = `Erfolg: ${playlist.length} Kapitel gefunden. Lesezeichen geladen (Kapitel ${currentTrackIndex + 1}).`;  
- } else {  
- currentTrackIndex = 0;  
- trackCountText.textContent = `Erfolg: ${playlist.length} echte Audiodateien im Hörbuch gefunden.`;  
- }  
-   
-playKnopf.removeAttribute('disabled');  
- pauseKnopf.removeAttribute('disabled');  
- prevChapterKnopf.removeAttribute('disabled');  
- nextChapterKnopf.removeAttribute('disabled');  
- rewindKnopf.removeAttribute('disabled');  
- forwardKnopf.removeAttribute('disabled');  
-   
- ladeTrack(currentTrackIndex, false);  
-   
-setTimeout(() => { playerZone.focus(); }, 1000);  
- } else {  
- trackCountText.textContent = "Fehler: Keine gültigen Audiodateien in den Ordnern gefunden.";  
- }  
- } catch (err) {  
- trackCountText.textContent = "Fehler beim Auslesen der Ordnerstruktur.";  
- }  
- }  
-  
- async function downloadTrackToBlobUrl(trackId) {  
- const response = await fetch(`https://www.googleapis.com/drive/v3/files/${trackId}?alt=media`, {  
- headers: { 'Authorization': `Bearer ${accessToken}` }  
- });  
- if (!response.ok) throw new Error("Download fehlgeschlagen");  
- const blob = await response.blob();  
- return URL.createObjectURL(blob);  
- }  
-  
- async function triggerPreloadNext(currentIndex) {  
- const nextIndex = currentIndex + 1;  
- if (nextIndex >= playlist.length || isPreloading) return;  
-   
- if (nextTrackIndexPreloaded === nextIndex && nextBlobUrl) return;  
-  
- isPreloading = true;  
- try {  
- const url = await downloadTrackToBlobUrl(playlist[nextIndex].id);  
- nextBlobUrl = url;  
- nextTrackIndexPreloaded = nextIndex;  
-   
- // Setze die Quelle des passiven Hintergrund-Players auf die fertig geladene URL vor!  
- const passivePlayer = getPassivePlayer();  
- passivePlayer.src = nextBlobUrl;  
- passivePlayer.load();  
- console.log("Preload und Vorbereitung im Hintergrund-Player erfolgreich für Index: " + nextIndex);  
- } catch (err) {  
- console.error("Hintergrund-Preload fehlgeschlagen:", err);  
- } finally {  
- isPreloading = false;  
- }  
- }  
-  
- async function ladeTrack(index, forcePlay = true) {  
- if (playlist.length === 0) return;  
- const track = playlist[index];  
- wiedergabeStatus.textContent = "Status: Kapitel wird geladen...";  
-   
-const bereinigterName = track.name.replace(/\.[^/.]+$/, "");  
- aktuellerTrackText.textContent = `Aktuelles Kapitel: ${bereinigterName} (Datei ${index + 1} von ${playlist.length})`;  
-   
-if (aktuellerOrdnerId) {  
- localStorage.setItem(`mcp_bookmark_${aktuellerOrdnerId}`, index);  
- }  
-  
- updateMediaSession(bereinigterName);  
-  
- try {  
- // FALL 1: Der Track wurde bereits im passiven Player perfekt vorgeladen  
- if (nextTrackIndexPreloaded === index && nextBlobUrl) {  
- if (currentBlobUrl) { URL.revokeObjectURL(currentBlobUrl); }  
- currentBlobUrl = nextBlobUrl;  
- nextBlobUrl = null;  
- nextTrackIndexPreloaded = null;  
-   
- // Stoppe aktuellen Player, wechsle Index auf den bereits geladenen Player  
- getActivePlayer().pause();  
- activePlayerIndex = 1 - activePlayerIndex;   
- }   
- // FALL 2: Manueller Sprung / Track war nicht im Puffer  
- else {  
- if (currentBlobUrl) { URL.revokeObjectURL(currentBlobUrl); currentBlobUrl = null; }  
- if (nextBlobUrl) { URL.revokeObjectURL(nextBlobUrl); nextBlobUrl = null; }  
- nextTrackIndexPreloaded = null;  
-   
- currentBlobUrl = await downloadTrackToBlobUrl(track.id);  
- const activePlayer = getActivePlayer();  
- activePlayer.src = currentBlobUrl;  
- activePlayer.load();  
- }  
-   
- const currentPlayer = getActivePlayer();  
- if (forcePlay) {  
- wiedergabeStatus.textContent = "Status: Wiedergabe läuft...";  
- currentPlayer.play().catch(err => {  
- console.log("Autoplay blockiert:", err);  
- wiedergabeStatus.textContent = "Status: Startbereit";  
- });  
- } else {  
- wiedergabeStatus.textContent = "Status: Startbereit";  
- }  
-   
- // Trigger den nächsten Preload sofort an  
- triggerPreloadNext(index);  
-   
- } catch (err) {  
- wiedergabeStatus.textContent = "Fehler beim Laden des Kapitels aus der Cloud.";  
- console.error(err);  
- }  
- }  
-  
- function updateMediaSession(trackName) {  
- if ('mediaSession' in navigator) {  
- navigator.mediaSession.metadata = new MediaMetadata({  
- title: trackName,  
- artist: document.getElementById('aktueller-titel').textContent,  
- album: 'Cloud Player PWA'  
- });  
-   
- navigator.mediaSession.setActionHandler('play', ausfuehrenPlay);  
- navigator.mediaSession.setActionHandler('pause', ausfuehrenPause);  
- navigator.mediaSession.setActionHandler('previoustrack', ausfuehrenVorherigesKapitel);  
- navigator.mediaSession.setActionHandler('nexttrack', ausfuehrenNächstesKapitel);  
- }  
- }  
-  
- function ausfuehrenPlay() {  
- if (playlist.length > 0) {  
- getActivePlayer().play();  
- wiedergabeStatus.textContent = "Status: Wiedergabe läuft";  
- }  
- }  
-  
- function ausfuehrenPause() {  
- getActivePlayer().pause();  
- wiedergabeStatus.textContent = "Status: Pause";  
- }  
-  
- function ausfuehrenZurueckSpulen() {  
- const currentPlayer = getActivePlayer();  
- currentPlayer.currentTime = Math.max(0, currentPlayer.currentTime - 10);  
- wiedergabeStatus.textContent = "Status: 10 Sekunden zurückgespult";  
- }  
-  
- function ausfuehrenVorSpulen() {  
- const currentPlayer = getActivePlayer();  
- if (currentPlayer.duration) {  
- currentPlayer.currentTime = Math.min(currentPlayer.duration - 1, currentPlayer.currentTime + 30);  
- wiedergabeStatus.textContent = "Status: 30 Sekunden vorgespult";  
- }  
- }  
-  
- function ausfuehrenVorherigesKapitel() {  
- if (currentTrackIndex > 0) {  
- currentTrackIndex--;  
- ladeTrack(currentTrackIndex, true);  
- } else {  
- wiedergabeStatus.textContent = "Status: Das ist bereits das erste Kapitel.";  
- }  
- }  
-  
- function ausfuehrenNächstesKapitel() {  
- if (currentTrackIndex + 1 < playlist.length) {  
- currentTrackIndex++;  
- ladeTrack(currentTrackIndex, true);  
- } else {  
- wiedergabeStatus.textContent = "Status: Keine weiteren Kapitel vorhanden.";  
- }  
- }  
-  
- playKnopf.addEventListener('click', ausfuehrenPlay);  
- pauseKnopf.addEventListener('click', ausfuehrenPause);  
- rewindKnopf.addEventListener('click', ausfuehrenZurueckSpulen);  
- forwardKnopf.addEventListener('click', ausfuehrenVorSpulen);  
- prevChapterKnopf.addEventListener('click', ausfuehrenVorherigesKapitel);  
- nextChapterKnopf.addEventListener('click', ausfuehrenNächstesKapitel);  
-  
- playerZone.addEventListener('keydown', (e) => {  
- if (playlist.length === 0) return;  
-  
- switch (e.key) {  
- case ' ':  
- e.preventDefault();  
- if (getActivePlayer().paused) { ausfuehrenPlay(); } else { ausfuehrenPause(); }  
- break;  
- case 'ArrowLeft':  
- e.preventDefault(); ausfuehrenZurueckSpulen();  
- break;  
- case 'ArrowRight':  
- e.preventDefault(); ausfuehrenVorSpulen();  
- break;  
- case 'ArrowUp':  
- e.preventDefault(); ausfuehrenNächstesKapitel();  
- break;  
- case 'ArrowDown':  
- e.preventDefault(); ausfuehrenVorherigesKapitel();  
- break;  
- }  
- });  
-  
- // Event-Listener für automatisches Track-Ende an BEIDEN Playern binden  
- players.forEach(p => {  
-     p.addEventListener('ended', () => {  
-         if (currentTrackIndex + 1 < playlist.length) {  
-             currentTrackIndex++;  
-             ladeTrack(currentTrackIndex, true);  
-         } else {  
-             wiedergabeStatus.textContent = "Status: Hörbuch beendet";  
-         }  
-     });  
- });  
-  
- pickerKnopf.addEventListener('click', zeigePicker);  
-  
- const ladeIntervall = setInterval(() => {  
- if (typeof gapi !== 'undefined' && typeof google !== 'undefined') {  
- initialisiereApp();  
- clearInterval(ladeIntervall);  
- }  
- }, 500);  
- </script>  
-  
- <script>  
- if ('serviceWorker' in navigator) {  
- window.addEventListener('load', () => {  
- navigator.serviceWorker.register('./service-worker.js')  
- .then(reg => console.log('Service Worker erfolgreich registriert.'))  
- .catch(err => console.log('Service Worker Registrierung fehlgeschlagen:', err));  
- });  
- }  
- </script>  
-  
-</body>  
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mein Barrierefreier Cloud-Hörbuchplayer</title>
+    <style>
+        body { font-family: sans-serif; padding: 20px; background: #121212; color: #ffffff; }
+        button { padding: 15px 25px; font-size: 1.2rem; margin: 10px 5px; background: #007aff; color: white; border: none; border-radius: 8px; cursor: pointer; min-height: 44px; }
+        button:active { background: #0056b3; }
+        button:disabled { background: #444; color: #888; cursor: not-allowed; }
+        .auth-status, .picker-section, .track-section, .playlist-section { padding: 15px; margin-bottom: 20px; background: #222; border-left: 5px solid #007aff; }
+        .selected-folder { padding: 15px; background: #1c3d5a; border-radius: 5px; margin-top: 10px; }
+        .navigation-buttons { margin-top: 15px; border-top: 1px solid #444; padding-top: 15px; }
+        .player-focus-zone { border: 2px dashed transparent; padding: 10px; }
+        .player-focus-zone:focus { border-color: #007aff; outline: none; }
+        
+        /* Neue Stile für die barrierefreie Playlist-Ansicht */
+        .track-list { list-style: none; padding: 0; margin: 15px 0 0 0; }
+        .track-item { margin-bottom: 8px; }
+        .btn-track-select { width: 100%; text-align: left; background: #2a2a2a; border: 1px solid #444; margin: 0; padding: 12px 15px; font-size: 1rem; color: #ffffff; }
+        .btn-track-select:hover { background: #3a3a3a; }
+        .btn-track-select.active-track { background: #1c3d5a; border-color: #007aff; font-weight: bold; }
+    </style>
+    <script src="https://accounts.google.com/gsi/client" async defer></script>
+    <script src="https://apis.google.com/js/api.js" async defer></script>
+</head>
+<body>
+
+    <header>
+        <h1>CloudStream Audio</h1>
+        <p>Echte Google Drive Verbindung</p>
+    </header>
+
+    <main>
+        <div class="auth-status">
+            <p id="status-text">Status: Skripte werden geladen...</p>
+            <button id="btn-login" disabled>Bei Google Drive anmelden</button>
+            <button id="btn-logout">Abmelden</button>
+        </div>
+
+        <section class="picker-section" aria-label="Hörbuch Auswahl">
+            <h2>Hörbuch auswählen</h2>
+            <button id="btn-picker" disabled>Hörbuch-Ordner im Drive auswählen</button>
+            <div id="selected-folder-info" class="selected-folder" aria-live="polite">
+                <strong>Aktueller Ordner:</strong> Kein Ordner ausgewählt.
+            </div>
+        </section>
+
+        <section class="track-section" aria-label="Geladene Titel">
+            <h3>Titel-Informationen</h3>
+            <p id="track-count" aria-live="polite">Es sind keine Dateien geladen.</p>
+            <p id="aktueller-track" aria-live="polite">Aktuelles Kapitel: Keins</p>
+        </section>
+
+        <!-- Neue Sektion für die direkte Kapitelauswahl -->
+        <section class="playlist-section" aria-label="Direkte Kapitelauswahl">
+            <h3>Kapitelliste</h3>
+            <div id="playlist-container" aria-live="polite">
+                <p>Wähle zuerst ein Hörbuch aus, um die Kapitel anzuzeigen.</p>
+            </div>
+        </section>
+
+        <section id="player-zone" class="player-focus-zone" tabindex="-1" role="application" aria-label="Tastatur-Player-Steuerung">
+            <h2 id="aktueller-titel">Kein Hörbuch geladen</h2>
+            
+            <div class="main-controls">
+                <button id="btn-play" disabled>Wiedergabe</button>
+                <button id="btn-pause" disabled>Pause</button>
+            </div>
+
+            <div class="navigation-buttons">
+                <button id="btn-prev-chapter" disabled aria-label="Vorheriges Kapitel">Vorheriges Kapitel</button>
+                <button id="btn-rewind" disabled aria-label="10 Sekunden zurückspulen">10s zurück</button>
+                <button id="btn-forward" disabled aria-label="30 Sekunden vorspulen">30s vor</button>
+                <button id="btn-next-chapter" disabled aria-label="Nächstes Kapitel">Nächstes Kapitel</button>
+            </div>
+
+            <p id="wiedergabe-status" aria-live="polite">Status: Gestoppt</p>
+        </section>
+    </main>
+
+    <audio id="audio-player" preload="auto" crossorigin="anonymous" playsinline></audio>
+
+    <script>
+        const CLIENT_ID = '975856933348-17ie0ieraait21tjjn75i5fuavripj23.apps.googleusercontent.com';
+        const API_KEY = 'AIzaSyCZjRWH47NJJ39Ot5RvWeu9bn1eTncWVWI';
+        const SCOPES = 'https://www.googleapis.com/auth/drive.readonly';
+        const HOERSTUFF_FOLDER_ID = '1EgWpe7FWJW5XWrJvN7mvu70cJXWa4KIm';
+
+        let tokenClient;
+        let accessToken = null;
+        let pickerLoaded = false;
+        let gisLoaded = false;
+
+        let playlist = [];
+        let currentTrackIndex = 0;
+        let aktuellerOrdnerId = null;
+        let objectURL = null;
+
+        const statusText = document.getElementById('status-text');
+        const loginKnopf = document.getElementById('btn-login');
+        const logoutKnopf = document.getElementById('btn-logout');
+        const pickerKnopf = document.getElementById('btn-picker');
+        const folderInfo = document.getElementById('selected-folder-info');
+        
+        const playKnopf = document.getElementById('btn-play');
+        const pauseKnopf = document.getElementById('btn-pause');
+        const prevChapterKnopf = document.getElementById('btn-prev-chapter');
+        const nextChapterKnopf = document.getElementById('btn-next-chapter');
+        const rewindKnopf = document.getElementById('btn-rewind');
+        const forwardKnopf = document.getElementById('btn-forward');
+
+        const trackCountText = document.getElementById('track-count');
+        const aktuellerTrackText = document.getElementById('aktueller-track');
+        const wiedergabeStatus = document.getElementById('wiedergabe-status');
+        const audioPlayer = document.getElementById('audio-player');
+        const playerZone = document.getElementById('player-zone');
+        const playlistContainer = document.getElementById('playlist-container');
+
+        function initialisiereApp() {
+            if (typeof gapi !== 'undefined' && typeof google !== 'undefined' && !gisLoaded) {
+                gapi.load('client:picker', async () => {
+                    try {
+                        await gapi.client.init({
+                            apiKey: API_KEY,
+                            discoveryDocs: ['https://www.googleapis.com/discovery/v1/apis/drive/v3/rest'],
+                        });
+                        pickerLoaded = true;
+                        verifiziereStartbereitschaft();
+                    } catch (e) {
+                        statusText.textContent = "Fehler beim Initialisieren der Google-Schnittstelle.";
+                    }
+                });
+
+                tokenClient = google.accounts.oauth2.initTokenClient({
+                    client_id: CLIENT_ID,
+                    scope: SCOPES,
+                    prompt: '', 
+                    callback: (tokenResponse) => {
+                        if (tokenResponse.error !== undefined) throw (tokenResponse);
+                        accessToken = tokenResponse.access_token;
+                        
+                        localStorage.setItem('mcp_access_token', accessToken);
+                        
+                        statusText.textContent = "Status: Erfolgreich mit Google Drive verbunden!";
+                        pickerKnopf.removeAttribute('disabled');
+                        
+                        const gespeicherterOrdner = localStorage.getItem('mcp_last_folder_id');
+                        if (gespeicherterOrdner) {
+                            aktuellerOrdnerId = gespeicherterOrdner;
+                            sucheAlleAudioDateien(aktuellerOrdnerId);
+                        }
+                    },
+                });
+                gisLoaded = true;
+            }
+        }
+
+        async function verifiziereStartbereitschaft() {
+            if (gisLoaded && pickerLoaded) {
+                const gespeicherterToken = localStorage.getItem('mcp_access_token');
+                
+                if (gespeicherterToken) {
+                    statusText.textContent = "Status: Verbindung wird automatisch wiederhergestellt...";
+                    try {
+                        const pruefung = await fetch(`https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=${gespeicherterToken}`);
+                        if (pruefung.ok) {
+                            accessToken = gespeicherterToken;
+                            gapi.client.setToken({ access_token: accessToken });
+                            statusText.textContent = "Status: Automatisch angemeldet!";
+                            pickerKnopf.removeAttribute('disabled');
+                            
+                            const gespeicherterOrdner = localStorage.getItem('mcp_last_folder_id');
+                            const gespeicherterOrdnerName = localStorage.getItem('mcp_last_folder_name') || "Hörbuch";
+                            if (gespeicherterOrdner) {
+                                aktuellerOrdnerId = gespeicherterOrdner;
+                                folderInfo.innerHTML = `<strong>Ausgewähltes Hörbuch:</strong> ${gespeicherterOrdnerName}`;
+                                document.getElementById('aktueller-titel').textContent = gespeicherterOrdnerName;
+                                sucheAlleAudioDateien(aktuellerOrdnerId);
+                            }
+                            return;
+                        }
+                    } catch (err) {
+                        console.log("Automatischer Login abgelaufen oder fehlgeschlagen.");
+                    }
+                }
+                
+                statusText.textContent = "Status: Bereit. Bitte drücke auf Anmelden.";
+                loginKnopf.removeAttribute('disabled');
+            }
+        }
+
+        loginKnopf.addEventListener('click', () => { 
+            if (tokenClient) {
+                tokenClient.requestAccessToken({ prompt: 'select_account' }); 
+            } 
+        });
+
+        logoutKnopf.addEventListener('click', () => {
+            const token = gapi.client.getToken() || { access_token: localStorage.getItem('mcp_access_token') };
+            if (token && token.access_token) {
+                google.accounts.oauth2.revokeToken(token.access_token);
+            }
+            gapi.client.setToken('');
+            accessToken = null;
+            localStorage.removeItem('mcp_access_token');
+            localStorage.removeItem('mcp_last_folder_id');
+            localStorage.removeItem('mcp_last_folder_name');
+            statusText.textContent = "Status: Abgemeldet und Auto-Login deaktiviert.";
+            resetPlayer();
+        });
+
+        function resetPlayer() {
+            audioPlayer.pause();
+            if (objectURL) { URL.revokeObjectURL(objectURL); objectURL = null; }
+            audioPlayer.src = ""; playlist = []; currentTrackIndex = 0; aktuellerOrdnerId = null;
+            folderInfo.innerHTML = '<strong>Aktueller Ordner:</strong> Kein Ordner ausgewählt.';
+            document.getElementById('aktueller-titel').textContent = "Kein Hörbuch geladen";
+            trackCountText.textContent = "Es sind keine Dateien geladen.";
+            aktuellerTrackText.textContent = "Aktuelles Kapitel: Keins";
+            wiedergabeStatus.textContent = "Status: Gestoppt";
+            playlistContainer.innerHTML = "<p>Wähle zuerst ein Hörbuch aus, um die Kapitel anzuzeigen.</p>";
+            
+            pickerKnopf.setAttribute('disabled', 'true');
+            playKnopf.setAttribute('disabled', 'true');
+            pauseKnopf.setAttribute('disabled', 'true');
+            prevChapterKnopf.setAttribute('disabled', 'true');
+            nextChapterKnopf.setAttribute('disabled', 'true');
+            rewindKnopf.setAttribute('disabled', 'true');
+            forwardKnopf.setAttribute('disabled', 'true');
+        }
+
+        function zeigePicker() {
+            if (!accessToken) return;
+            try {
+                const view = new google.picker.DocsView()
+                    .setMimeTypes('application/vnd.google-apps.folder')
+                    .setSelectFolderEnabled(true)
+                    .setParent(HOERSTUFF_FOLDER_ID);
+
+                const picker = new google.picker.PickerBuilder()
+                    .addView(view)
+                    .setOAuthToken(accessToken)
+                    .setDeveloperKey(API_KEY)
+                    .setCallback(pickerCallback)
+                    .setOrigin(window.location.origin)
+                    .setTitle("Wähle dein Hörbuch")
+                    .build();
+                picker.setVisible(true);
+            } catch (err) {
+                folderInfo.innerHTML = `<strong>Fehler beim Öffnen:</strong> ${err.message || err}`;
+            }
+        }
+
+        function pickerCallback(data) {
+            if (data.action === google.picker.Action.PICKED) {
+                const doc = data.docs[0];
+                folderInfo.innerHTML = `<strong>Ausgewähltes Hörbuch:</strong> ${doc.name}`;
+                document.getElementById('aktueller-titel').textContent = doc.name;
+                
+                aktuellerOrdnerId = doc.id;
+                localStorage.setItem('mcp_last_folder_id', doc.id);
+                localStorage.setItem('mcp_last_folder_name', doc.name);
+                
+                sucheAlleAudioDateien(doc.id);
+            }
+        }
+
+        async function sucheAlleAudioDateien(mainFolderId) {
+            trackCountText.textContent = "Hörbuch-Struktur wird analysiert...";
+            playlistContainer.innerHTML = "<p>Kapitelliste wird generiert...</p>";
+            let alleDateien = [];
+
+            try {
+                const folderQuery = `'${mainFolderId}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
+                const folderResponse = await gapi.client.drive.files.list({ q: folderQuery, fields: 'files(id, name)' });
+                const unterOrdner = folderResponse.result.files || [];
+
+                let ordnerIdsToSearch = [mainFolderId];
+                unterOrdner.forEach(f => ordnerIdsToSearch.push(f.id));
+
+                for (const fId of ordnerIdsToSearch) {
+                    const query = `'${fId}' in parents and (mimeType contains 'audio/' or name contains '.mp3' or name contains '.m4b' or name contains '.m4a' or name contains '.ogg') and trashed = false`;
+                    const response = await gapi.client.drive.files.list({ q: query, fields: 'files(id, name, webContentLink)', pageSize: 100 });
+                    if (response.result.files) {
+                        alleDateien = alleDateien.concat(response.result.files);
+                    }
+                }
+
+                playlist = alleDateien.filter(file => {
+                    const name = file.name.toLowerCase();
+                    return !name.includes('ds_store') && !name.startsWith('._') && !name.startsWith('.') && name !== document.getElementById('aktueller-titel').textContent.toLowerCase();
+                });
+
+                if (playlist.length > 0) {
+                    playlist.sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric: true, sensitivity: 'base'}));
+                    
+                    const gespeicherterIndex = localStorage.getItem(`mcp_bookmark_${mainFolderId}`);
+                    if (gespeicherterIndex !== null && gespeicherterIndex < playlist.length) {
+                        currentTrackIndex = parseInt(gespeicherterIndex, 10);
+                        trackCountText.textContent = `Erfolg: ${playlist.length} Kapitel gefunden. Lesezeichen geladen (Kapitel ${currentTrackIndex + 1}).`;
+                    } else {
+                        currentTrackIndex = 0;
+                        trackCountText.textContent = `Erfolg: ${playlist.length} echte Audiodateien im Hörbuch gefunden.`;
+                    }
+                    
+                    playKnopf.removeAttribute('disabled');
+                    pauseKnopf.removeAttribute('disabled');
+                    prevChapterKnopf.removeAttribute('disabled');
+                    nextChapterKnopf.removeAttribute('disabled');
+                    rewindKnopf.removeAttribute('disabled');
+                    forwardKnopf.removeAttribute('disabled');
+                    
+                    // Erstelle die sichtbare Playlist-Struktur im DOM
+                    bauePlaylistUI();
+                    
+                    ladeTrack(currentTrackIndex);
+                    
+                    setTimeout(() => { playerZone.focus(); }, 1000);
+                } else {
+                    trackCountText.textContent = "Fehler: Keine gültigen Audiodateien in den Ordnern gefunden.";
+                    playlistContainer.innerHTML = "<p>Keine Kapitel zum Anzeigen gefunden.</p>";
+                }
+            } catch (err) {
+                trackCountText.textContent = "Fehler beim Auslesen der Ordnerstruktur.";
+                playlistContainer.innerHTML = "<p>Fehler beim Laden der Liste.</p>";
+            }
+        }
+
+        // Modifizierte Funktion: Verzichtet komplett auf aria-labels bei den Track-Buttons!
+        // Stattdessen nutzen wir nativen sichtbaren Text und fügen bei der aktiven Spur ein sauberes Präfix im Text hinzu.
+        function bauePlaylistUI() {
+            playlistContainer.innerHTML = "";
+            const liste = document.createElement('ol');
+            liste.className = "track-list";
+
+            playlist.forEach((track, index) => {
+                const eintrag = document.createElement('li');
+                eintrag.className = "track-item";
+
+                const knopf = document.createElement('button');
+                knopf.className = "btn-track-select";
+                knopf.id = `btn-track-${index}`;
+                
+                const bereinigterName = track.name.replace(/\.[^/.]+$/, "");
+                
+                // Wir schreiben die Kapitelnummer und den Namen direkt als sichtbaren Text in den Button.
+                // Der Screenreader liest exakt diesen Text vor. Keine versteckten aria-labels, die VoiceOver 
+                // im Sperrbildschirm durcheinanderbringen.
+                if (index === currentTrackIndex) {
+                    knopf.textContent = `▶ Aktuell: Kapitel ${index + 1} - ${bereinigterName}`;
+                    knopf.classList.add('active-track');
+                } else {
+                    knopf.textContent = `Kapitel ${index + 1} - ${bereinigterName}`;
+                }
+                
+                knopf.setAttribute('type', 'button');
+
+                knopf.addEventListener('click', () => {
+                    wiedergabeStatus.textContent = "Status: Wiedergabe läuft...";
+                    currentTrackIndex = index;
+                    ladeTrack(currentTrackIndex);
+                    
+                    setTimeout(() => { playKnopf.focus(); }, 150);
+                });
+
+                eintrag.appendChild(knopf);
+                liste.appendChild(eintrag);
+            });
+
+            playlistContainer.appendChild(liste);
+        }
+
+        // Aktualisiert die Texte der Buttons direkt, anstatt aria-labels zu überschreiben
+        function aktualisierePlaylistUIHighlights() {
+            playlist.forEach((_, index) => {
+                const knopf = document.getElementById(`btn-track-${index}`);
+                if (knopf) {
+                    const bereinigterName = playlist[index].name.replace(/\.[^/.]+$/, "");
+                    if (index === currentTrackIndex) {
+                        knopf.classList.add('active-track');
+                        knopf.textContent = `▶ Aktuell: Kapitel ${index + 1} - ${bereinigterName}`;
+                    } else {
+                        knopf.classList.remove('active-track');
+                        knopf.textContent = `Kapitel ${index + 1} - ${bereinigterName}`;
+                    }
+                }
+            });
+        }
+
+        async function ladeTrack(index) {
+            if (playlist.length === 0) return;
+            const track = playlist[index];
+            const alterStatus = wiedergabeStatus.textContent;
+            wiedergabeStatus.textContent = "Status: Kapitel wird geladen...";
+            
+            const bereinigterName = track.name.replace(/\.[^/.]+$/, "");
+            aktuellerTrackText.textContent = `Aktuelles Kapitel: ${bereinigterName} (Datei ${index + 1} von ${playlist.length})`;
+            
+            if (aktuellerOrdnerId) {
+                localStorage.setItem(`mcp_bookmark_${aktuellerOrdnerId}`, index);
+            }
+
+            // Playlist-Textinhalte aktualisieren
+            aktualisierePlaylistUIHighlights();
+            
+            try {
+                if (objectURL) { URL.revokeObjectURL(objectURL); }
+
+                const response = await fetch(`https://www.googleapis.com/drive/v3/files/${track.id}?alt=media`, {
+                    headers: { 'Authorization': `Bearer ${accessToken}` }
+                });
+
+                if (!response.ok) throw new Error("Download failed");
+
+                const audioBlob = await response.blob();
+                objectURL = URL.createObjectURL(audioBlob);
+                audioPlayer.src = objectURL;
+                
+                if (alterStatus.includes("Wiedergabe läuft") || alterStatus.includes("Kapitel wird geladen...")) {
+                    wiedergabeStatus.textContent = "Status: Wiedergabe läuft...";
+                } else {
+                    wiedergabeStatus.textContent = "Status: Startbereit";
+                }
+            } catch (err) {
+                wiedergabeStatus.textContent = "Fehler beim Laden des Kapitels aus der Cloud.";
+                console.error(err);
+            }
+        }
+
+        function ausfuehrenPlay() {
+            if (playlist.length > 0) {
+                audioPlayer.play();
+                wiedergabeStatus.textContent = "Status: Wiedergabe läuft";
+            }
+        }
+
+        function ausfuehrenPause() {
+            audioPlayer.pause();
+            wiedergabeStatus.textContent = "Status: Pause";
+        }
+
+        function ausfuehrenZurueckSpulen() {
+            audioPlayer.currentTime = Math.max(0, audioPlayer.currentTime - 10);
+            wiedergabeStatus.textContent = "Status: 10 Sekunden zurückgespult";
+        }
+
+        function ausfuehrenVorSpulen() {
+            if (audioPlayer.duration) {
+                audioPlayer.currentTime = Math.min(audioPlayer.duration - 1, audioPlayer.currentTime + 30);
+                wiedergabeStatus.textContent = "Status: 30 Sekunden vorgespult";
+            }
+        }
+
+        function ausfuehrenVorherigesKapitel() {
+            if (currentTrackIndex > 0) {
+                currentTrackIndex--;
+                wiedergabeStatus.textContent = "Status: Wiedergabe läuft...";
+                ladeTrack(currentTrackIndex);
+            } else {
+                wiedergabeStatus.textContent = "Status: Das ist bereits das erste Kapitel.";
+            }
+        }
+
+        function ausfuehrenNächstesKapitel() {
+            if (currentTrackIndex + 1 < playlist.length) {
+                currentTrackIndex++;
+                wiedergabeStatus.textContent = "Status: Wiedergabe läuft...";
+                ladeTrack(currentTrackIndex);
+            } else {
+                wiedergabeStatus.textContent = "Status: Keine weiteren Kapitel vorhanden.";
+            }
+        }
+
+        playKnopf.addEventListener('click', ausfuehrenPlay);
+        pauseKnopf.addEventListener('click', ausfuehrenPause);
+        rewindKnopf.addEventListener('click', ausfuehrenZurueckSpulen);
+        forwardKnopf.addEventListener('click', ausfuehrenVorSpulen);
+        prevChapterKnopf.addEventListener('click', ausfuehrenVorherigesKapitel);
+        nextChapterKnopf.addEventListener('click', ausfuehrenNächstesKapitel);
+
+        playerZone.addEventListener('keydown', (e) => {
+            if (playlist.length === 0) return;
+
+            switch (e.key) {
+                case ' ':
+                    e.preventDefault();
+                    if (audioPlayer.paused) { ausfuehrenPlay(); } else { ausfuehrenPause(); }
+                    break;
+                case 'ArrowLeft':
+                    e.preventDefault(); ausfuehrenZurueckSpulen();
+                    break;
+                case 'ArrowRight':
+                    e.preventDefault(); ausfuehrenVorSpulen();
+                    break;
+                case 'ArrowUp':
+                    e.preventDefault(); ausfuehrenNächstesKapitel();
+                    break;
+                case 'ArrowDown':
+                    e.preventDefault(); ausfuehrenVorherigesKapitel();
+                    break;
+            }
+        });
+
+        audioPlayer.addEventListener('canplay', () => {
+            if (wiedergabeStatus.textContent.includes("Wiedergabe läuft...")) {
+                audioPlayer.play().then(() => {
+                    wiedergabeStatus.textContent = "Status: Wiedergabe läuft";
+                }).catch(err => {
+                    console.log("Autoplay verzögert:", err);
+                });
+            }
+        });
+
+        audioPlayer.addEventListener('ended', () => {
+            if (currentTrackIndex + 1 < playlist.length) {
+                currentTrackIndex++;
+                wiedergabeStatus.textContent = "Status: Wiedergabe läuft...";
+                ladeTrack(currentTrackIndex);
+            } else {
+                wiedergabeStatus.textContent = "Status: Hörbuch beendet";
+            }
+        });
+
+        pickerKnopf.addEventListener('click', zeigePicker);
+
+        const ladeIntervall = setInterval(() => {
+            if (typeof gapi !== 'undefined' && typeof google !== 'undefined') {
+                initialisiereApp();
+                clearInterval(ladeIntervall);
+            }
+        }, 500);
+    </script>
+
+    <script>
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => {
+                navigator.serviceWorker.register('./service-worker.js')
+                    .then(reg => console.log('Service Worker erfolgreich registriert.'))
+                    .catch(err => console.log('Service Worker Registrierung fehlgeschlagen:', err));
+            });
+        }
+    </script>
+
+</body>
 </html>
